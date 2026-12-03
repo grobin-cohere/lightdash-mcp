@@ -565,3 +565,40 @@ async def test_tool_calls_are_logged(admin, tool, project_uuid, lightdash_admin,
     assert calls[0]["error"] is False
     assert calls[1]["arguments"]["project_uuid"] == UNKNOWN_UUID
     assert calls[1]["error"] is True
+
+
+async def test_save_chart_shares_a_new_space_only_when_asked(
+    admin, tool, project_uuid, lightdash_admin
+):
+    async def as_admin(tool_name: str, **arguments: Any):
+        return await tool(admin, tool_name, {"project_uuid": project_uuid, **arguments})
+
+    suffix = secrets.token_hex(3)
+    source = await copy_of_a_chart(as_admin, suffix)
+    shared = source | {
+        "name": f"mcp test chart shared {suffix}",
+        "slug": f"mcp-test-chart-shared-{suffix}",
+        "spaceSlug": f"mcp-test-shared-{suffix}",
+    }
+    private = source | {
+        "name": f"mcp test chart private {suffix}",
+        "slug": f"mcp-test-chart-private-{suffix}",
+        "spaceSlug": f"mcp-test-private-{suffix}",
+    }
+
+    try:
+        previewed = ok(await as_admin("save_chart", chart=shared, share_new_space=True))
+        assert "open to everyone" in previewed["wouldCreate"]["newSpace"]
+
+        ok(await as_admin("save_chart", chart=shared, share_new_space=True, dry_run=False))
+        ok(await as_admin("save_chart", chart=private, dry_run=False))
+
+        spaces = {space["spaceSlug"]: space for space in ok(await as_admin("list_spaces"))}
+        assert spaces[shared["spaceSlug"]]["inheritsParentPermissions"] is True
+        assert spaces[private["spaceSlug"]]["inheritsParentPermissions"] is False
+    finally:
+        delete_what_the_test_made(lightdash_admin, project_uuid, suffix)
+        listed = lightdash_admin.get(f"/api/v1/projects/{project_uuid}/spaces").json()["results"]
+        for space in listed:
+            if space["name"].endswith(suffix):
+                lightdash_admin.delete(f"/api/v1/projects/{project_uuid}/spaces/{space['uuid']}")

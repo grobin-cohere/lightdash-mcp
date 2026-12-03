@@ -107,15 +107,19 @@ def register(server: MCPServer, provider: LightdashOAuthProvider) -> None:
 
     @server.tool(annotations=DESTRUCTIVE)
     async def save_chart(
-        project_uuid: Uuid, chart: dict[str, Any], dry_run: bool = True
+        project_uuid: Uuid,
+        chart: dict[str, Any],
+        dry_run: bool = True,
+        share_new_space: bool = False,
     ) -> dict[str, Any]:
         """Create a chart, or replace the chart with the same slug, from chart code: name, slug,
         spaceSlug, tableName (the explore), metricQuery (exploreName, dimensions, metrics, filters,
         sorts, limit, tableCalculations) and chartConfig, as get_chart_code returns them. Fields
         must exist in the explore: see get_explore. spaceSlug is a space's path, such as
-        parent/child: see list_spaces. One that doesn't exist yet creates a space only you and
-        admins can see. On replace, description, tableConfig, pivotConfig and parameters left out
-        keep their current value.
+        parent/child: see list_spaces. One that doesn't exist yet is created: only you and admins
+        can see it, or, with share_new_space=true, everyone with access to the project. A space
+        created inside an existing one follows that space's access either way. On replace,
+        description, tableConfig, pivotConfig and parameters left out keep their current value.
         dry_run, on by default, checks the chart and says whether it would create or replace one,
         and what changes.
         Pass dry_run=false to save; the result has the chart's URL and Lightdash's validation
@@ -139,6 +143,7 @@ def register(server: MCPServer, provider: LightdashOAuthProvider) -> None:
                     "charts",
                     item,
                     existing,
+                    share_new_space,
                 )
 
             return await save(
@@ -147,14 +152,19 @@ def register(server: MCPServer, provider: LightdashOAuthProvider) -> None:
                 "charts",
                 item,
                 provider.settings.lightdash_url,
+                share_new_space,
             )
 
     @server.tool(annotations=DESTRUCTIVE)
     async def save_dashboard(
-        project_uuid: Uuid, dashboard: dict[str, Any], dry_run: bool = True
+        project_uuid: Uuid,
+        dashboard: dict[str, Any],
+        dry_run: bool = True,
+        share_new_space: bool = False,
     ) -> dict[str, Any]:
         """Create a dashboard, or replace the dashboard with the same slug, from dashboard code:
-        name, slug, spaceSlug and tiles, as get_dashboard_code returns them. A tile has type
+        name, slug, spaceSlug and tiles, as get_dashboard_code returns them. A spaceSlug that
+        doesn't exist yet creates the space, as in save_chart, with share_new_space. A tile has type
         (saved_chart, markdown), x, y, w and h on a 36-column grid, and properties: chartSlug for a
         saved chart, title and content for markdown. tabs and filters are optional; on replace, the
         ones left out, and description, config and parameters, keep their current value. Its
@@ -183,6 +193,7 @@ def register(server: MCPServer, provider: LightdashOAuthProvider) -> None:
                     "dashboards",
                     item,
                     existing,
+                    share_new_space,
                 )
                 return _with_missing_charts(result, missing)
 
@@ -198,6 +209,7 @@ def register(server: MCPServer, provider: LightdashOAuthProvider) -> None:
                 "dashboards",
                 item,
                 provider.settings.lightdash_url,
+                share_new_space,
             )
 
 
@@ -368,6 +380,7 @@ async def preview(
     kind: Kind,
     item: dict[str, Any],
     existing: dict[str, Any] | None,
+    share_new_space: bool = False,
 ) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "slug": item["slug"],
@@ -391,8 +404,15 @@ async def preview(
     space_exists = await _space_exists(client, project_uuid, item["spaceSlug"])
 
     if not space_exists:
+        access = (
+            "open to everyone with access to the project"
+            if share_new_space
+            else "visible only to you and admins until you share it, or with share_new_space=true "
+            "open to everyone with access to the project"
+        )
         summary["newSpace"] = (
-            "Lightdash creates this space, visible only to you and admins until you share it."
+            f"Lightdash creates this space, {access}. "
+            "Inside an existing space, it follows that space's access instead."
         )
 
     singular = kind[:-1]
@@ -429,11 +449,19 @@ async def save(
     kind: Kind,
     item: dict[str, Any],
     lightdash_url: str,
+    share_new_space: bool = False,
 ) -> dict[str, Any]:
     # Without force, Lightdash skips a chart update whose name, description and slug are unchanged
     # and whose updatedAt isn't newer (PromoteService.isChartUpdated). Dashboards always update and
     # ignore it.
-    body = item | {"skipSpaceCreate": False, "publicSpaceCreate": False, "force": True}
+    # With publicSpaceCreate, a new top-level space inherits the project's access; without it,
+    # only its creator and admins see it. A new space inside another follows its parent either
+    # way (CoderService.getOrCreateSpace).
+    body = item | {
+        "skipSpaceCreate": False,
+        "publicSpaceCreate": share_new_space,
+        "force": True,
+    }
     path = f"/api/v1/projects/{project_uuid}/code/{kind}/{item['slug']}"
     results = await client.request("POST", path, json=body)
     saved = results[kind][0]
