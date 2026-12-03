@@ -749,3 +749,32 @@ def test_replacing_a_chart_keeps_its_table_and_pivot_configuration():
     assert kept["chartConfig"] == CHART["chartConfig"]
     assert replaced["tableConfig"] == given_table_config
     assert new == CHART
+
+
+@respx.mock
+async def test_preview_says_a_shared_new_space_is_open_to_the_project(client):
+    mock_lightdash(spaces=[])
+
+    shared = await preview(
+        client,
+        PROJECT,
+        "charts",
+        CHART,
+        None,
+        share_new_space=True,
+    )
+
+    assert "open to everyone with access to the project" in shared["wouldCreate"]["newSpace"]
+    assert "visible only to you" not in shared["wouldCreate"]["newSpace"]
+
+
+@respx.mock
+async def test_save_shares_a_new_space_when_asked(client):
+    upsert = mock_upsert()
+    mock_validate(answer=results({"errors": []}))
+
+    await save(client, PROJECT, "charts", CHART, LIGHTDASH, share_new_space=True)
+
+    body = json.loads(upsert.calls[0].request.content)
+    assert body["publicSpaceCreate"] is True
+    assert body["skipSpaceCreate"] is False
