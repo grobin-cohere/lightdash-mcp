@@ -1,6 +1,6 @@
 [project]
 name = "lightdash-mcp"
-version = "0.4.2"
+version = "0.5.0"
 description = "MCP server for Lightdash: data queries, admin, governance and content lifecycle"
 readme = "README.md"
 license = "MIT"
